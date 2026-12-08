@@ -12,6 +12,7 @@ bin/*
 share/*
 deps/*/*
 plugins/*/
+rimeapi.lua/
 node_modules/
 env.bat
 *~
