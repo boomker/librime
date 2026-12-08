@@ -1,5 +1,6 @@
 logs/
 build/
+build-tidy/
 build-static/
 build-merged/
 rime-lua/
@@ -8,9 +9,11 @@ dist/
 data/*
 include/*
 lib/*
+lib64/*
 bin/*
 share/*
 deps/*/*
+deps/boost_*.tar.gz
 plugins/*/
 rimeapi.lua/
 node_modules/
