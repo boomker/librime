@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <leveldb/db.h>
 #include <msgpack.hpp>
+#include <sqlite3.h>
 #include <rime/candidate.h>
 #include <rime/config.h>
 #include <rime/context.h>
@@ -22,6 +23,7 @@
 #include <rime/ticket.h>
 #include <rime/translation.h>
 #include "predictor.h"
+#include "predict_defaults.h"
 #include "predict_engine.h"
 #include "rule_trigger_engine.h"
 
@@ -519,6 +521,118 @@ TEST(RimePredictTest, FallsBackToLegacyPredictDbWhenUserDbMissingKey) {
   EXPECT_EQ("不错", engine.candidates(1));
 }
 
+TEST(RimePredictTest, LegacyDatabaseBuildSkipsKeysWithoutCandidates) {
+  const path db_path{"predict_legacy_empty_keys.db"};
+  ScopedPathCleaner cleaner(db_path);
+  predict_legacy::RawData data;
+  data["empty-before"] = {};
+  data["key"] = {{"候选", 2.0}, {"其他", 1.0}};
+  data["zz-empty-after"] = {};
+  LegacyPredictDb db(db_path);
+  ASSERT_TRUE(db.Build(data));
+  ASSERT_TRUE(db.Save());
+  db.Close();
+  ASSERT_TRUE(db.Load());
+  vector<string> candidates;
+  ASSERT_TRUE(db.Lookup("key", &candidates));
+  EXPECT_EQ((vector<string>{"候选", "其他"}), candidates);
+  EXPECT_FALSE(db.Lookup("empty-before", &candidates));
+  EXPECT_FALSE(db.Lookup("zz-empty-after", &candidates));
+}
+
+TEST(RimePredictTest, LegacyDatabaseRejectsEmptyCandidateSets) {
+  const path db_path{"predict_legacy_no_candidates.db"};
+  ScopedPathCleaner cleaner(db_path);
+  LegacyPredictDb db(db_path);
+  EXPECT_FALSE(db.Build({}));
+  db.Close();
+  EXPECT_FALSE(db.Build({{"empty", {}}}));
+}
+
+TEST(RimePredictTest, PredictionDecodingPreservesFormatsAndRejectsPartialData) {
+  const path db_path{"predict_decode_formats.userdb"};
+  ScopedPathCleaner cleaner(db_path);
+  {
+    leveldb::Options options;
+    options.create_if_missing = true;
+    leveldb::DB* raw = nullptr;
+    ASSERT_TRUE(leveldb::DB::Open(options, db_path.string(), &raw).ok());
+    const std::unique_ptr<leveldb::DB> owned(raw);
+    msgpack::sbuffer current;
+    msgpack::pack(current, vector<Prediction>{{"当前", 2.0, 3, 1.5, 100}});
+    ASSERT_TRUE(raw->Put(leveldb::WriteOptions(), "current",
+                         leveldb::Slice(current.data(), current.size()))
+                    .ok());
+    msgpack::sbuffer legacy;
+    msgpack::pack(legacy, vector<std::pair<string, double>>{{"旧版", 2.0}});
+    ASSERT_TRUE(raw->Put(leveldb::WriteOptions(), "legacy",
+                         leveldb::Slice(legacy.data(), legacy.size()))
+                    .ok());
+    const string text = string(1, '\0') + "文本\t2\n";
+    ASSERT_TRUE(raw->Put(leveldb::WriteOptions(), "text", text).ok());
+    msgpack::sbuffer malformed;
+    msgpack::packer<msgpack::sbuffer> packer(malformed);
+    packer.pack_array(2);
+    packer.pack(Prediction{"不完整", 1.0, 1, 1.0, 100});
+    packer.pack(42);
+    ASSERT_TRUE(raw->Put(leveldb::WriteOptions(), "malformed",
+                         leveldb::Slice(malformed.data(), malformed.size()))
+                    .ok());
+  }
+  PredictDb db(db_path);
+  ASSERT_TRUE(db.valid());
+  vector<Prediction> predictions;
+  ASSERT_TRUE(db.LookupPredictions("current", &predictions));
+  ASSERT_EQ(1u, predictions.size());
+  EXPECT_EQ("当前", predictions[0].word);
+  EXPECT_EQ(3, predictions[0].commits);
+  EXPECT_EQ(100u, predictions[0].tick);
+  ASSERT_TRUE(db.LookupPredictions("legacy", &predictions));
+  ASSERT_EQ(1u, predictions.size());
+  EXPECT_EQ("旧版", predictions[0].word);
+  EXPECT_DOUBLE_EQ(2.0, predictions[0].count);
+  ASSERT_TRUE(db.LookupPredictions("text", &predictions));
+  ASSERT_EQ(1u, predictions.size());
+  EXPECT_EQ("文本", predictions[0].word);
+  EXPECT_DOUBLE_EQ(2.0, predictions[0].count);
+  EXPECT_FALSE(db.LookupPredictions("malformed", &predictions));
+  EXPECT_TRUE(predictions.empty());
+}
+
+TEST(RimePredictTest, RuleDatabaseRecoversFromInvalidMetadataVersions) {
+  const path db_path{"predict_invalid_versions.db"};
+  ScopedPathCleaner cleaner(db_path);
+  const vector<string> versions = {"", "4junk", "999999999999999999999999"};
+  for (const auto& version : versions) {
+    sqlite3* raw = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(db_path.string().c_str(), &raw));
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw,
+                                                                sqlite3_close);
+    const string sql =
+        "DROP TABLE IF EXISTS trigger_rules;"
+        "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT "
+        "NULL); DELETE FROM meta;"
+        "INSERT INTO meta VALUES('version', '" +
+        version + "'), ('holidays_version', '" + version + "');";
+    ASSERT_EQ(SQLITE_OK,
+              sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr));
+    RuleTriggerEngine rules;
+    ASSERT_TRUE(rules.LoadFromDB(db_path));
+    sqlite3_stmt* statement = nullptr;
+    ASSERT_EQ(SQLITE_OK,
+              sqlite3_prepare_v2(raw, "SELECT value FROM meta ORDER BY key", -1,
+                                 &statement, nullptr));
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(
+        statement, sqlite3_finalize);
+    ASSERT_EQ(SQLITE_ROW, sqlite3_step(statement));
+    EXPECT_EQ(kHolidaysVersion, sqlite3_column_int(statement, 0)) << version;
+    ASSERT_EQ(SQLITE_ROW, sqlite3_step(statement));
+    EXPECT_EQ(kTriggerRulesVersion, sqlite3_column_int(statement, 0))
+        << version;
+    EXPECT_EQ(SQLITE_DONE, sqlite3_step(statement));
+  }
+}
+
 TEST(RimePredictTest, BackupPrunesExpiredDeletedRecords) {
   const path db_path{"predict_prune_test.userdb"};
   const path snapshot_path{"predict_prune_test.userdb.txt"};
@@ -706,7 +820,8 @@ TEST(RimePredictTest, ContextualCandidatesRankedByRecency) {
   ASSERT_GE(engine.num_candidates(), 2);
 
   // Find positions of contextual candidates
-  int new_pos = -1, old_pos = -1;
+  int new_pos = -1;
+  int old_pos = -1;
   for (int i = 0; i < engine.num_candidates(); ++i) {
     if (engine.candidates(i) == "新上下文")
       new_pos = i;
@@ -1253,7 +1368,8 @@ TEST_F(PredictContextTest, ContextSnapshotCompactRoundTripPreservesMetadata) {
        "__scene__:general|__chain__:一套\n模板"},
       {"__scene__:office|请查收", "__scene__:office|请查收"}};
   for (const auto& key : keys) {
-    vector<Prediction> before, after;
+    vector<Prediction> before;
+    vector<Prediction> after;
     ASSERT_TRUE(db_->LookupPredictions(key.first, &before));
     ASSERT_TRUE(restored.LookupPredictions(key.second, &after));
     ASSERT_EQ(1u, after.size());
@@ -1460,19 +1576,19 @@ TEST_F(PredictContextTest,
   const path snapshot{db_path_.string() + ".context.txt"};
   ScopedPathCleaner snapshot_cleaner(snapshot);
   const vector<string> rows = {
-      "context_chain\tcontext_chain_item= 前文 Hello  \t"
-      "context_chain_item= world 中文 \tword= 预测 hello  world 词 \t"
-      "c=2 d=0.5 t=200\n",
-      "context_chain:( 前文 Hello  ).( world 中文 )="
-      "word:( 预测 hello  world 词 )\tc=3 d=1 t=201\n",
-      "context_chain:( 前文 Hello  ).( world 中文 )="
-      "word:(\" 预测 hello  world 词 \")\tc=4 d=1.5 t=202\n",
-      "context_chain:(\" 前文 Hello  \").(\" world 中文 \")="
-      "word:(\" 预测 hello  world 词 \")\tc=5 d=2 t=203\n",
-      "context_chain:(\" 前文 Hello  \").( world 中文 )="
-      "word:(\" 预测 hello  world 词 \")\tc=6 d=2.5 t=204\n",
-      "context_chain:( 前文 Hello  ).(\" world 中文 \")="
-      "word:( 预测 hello  world 词 )\tc=7 d=3 t=205\n"};
+      ("context_chain\tcontext_chain_item= 前文 Hello  \t"
+       "context_chain_item= world 中文 \tword= 预测 hello  world 词 \t"
+       "c=2 d=0.5 t=200\n"),
+      ("context_chain:( 前文 Hello  ).( world 中文 )="
+       "word:( 预测 hello  world 词 )\tc=3 d=1 t=201\n"),
+      ("context_chain:( 前文 Hello  ).( world 中文 )="
+       "word:(\" 预测 hello  world 词 \")\tc=4 d=1.5 t=202\n"),
+      ("context_chain:(\" 前文 Hello  \").(\" world 中文 \")="
+       "word:(\" 预测 hello  world 词 \")\tc=5 d=2 t=203\n"),
+      ("context_chain:(\" 前文 Hello  \").( world 中文 )="
+       "word:(\" 预测 hello  world 词 \")\tc=6 d=2.5 t=204\n"),
+      ("context_chain:( 前文 Hello  ).(\" world 中文 \")="
+       "word:( 预测 hello  world 词 )\tc=7 d=3 t=205\n")};
   for (size_t i = 0; i < rows.size(); ++i) {
     {
       std::ofstream out(snapshot.string());
