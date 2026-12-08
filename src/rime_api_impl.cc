@@ -140,8 +140,9 @@ RIME_DEPRECATED Bool RimeSyncUserData() {
   Deployer& deployer(Service::instance().deployer());
   deployer.ScheduleTask("installation_update");
   deployer.ScheduleTask("backup_config_files");
-  deployer.ScheduleTask("user_dict_sync");
   deployer.ScheduleTask("predict_data_sync");
+  // Let plugin databases claim their type before ordinary userdb discovery.
+  deployer.ScheduleTask("user_dict_sync");
   return Bool(deployer.StartMaintenance());
 }
 

@@ -45,7 +45,10 @@ void UserDictManager::GetUserDictList(UserDictList* user_dict_list,
       boost::erase_last(name, component->extension());
       // Skip internal temporary databases (e.g., .temp)
       if (!name.empty() && name[0] != '.') {
-        user_dict_list->push_back(name);
+        the<Db> db(component->Create(name));
+        if (db->OpenReadOnly() && UserDbHelper(db).IsUserDb()) {
+          user_dict_list->push_back(name);
+        }
       }
     }
   }
@@ -54,6 +57,8 @@ void UserDictManager::GetUserDictList(UserDictList* user_dict_list,
 bool UserDictManager::Backup(const string& dict_name) {
   the<Db> db(user_db_component_->Create(dict_name));
   if (!db->OpenReadOnly())
+    return false;
+  if (!UserDbHelper(db).IsUserDb())
     return false;
   if (UserDbHelper(db).GetUserId() != deployer_->user_id) {
     LOG(INFO) << "user id not match; recreating metadata in " << dict_name;
@@ -92,12 +97,22 @@ bool UserDictManager::Restore(const path& snapshot_file) {
   if (db_name.empty())
     return false;
   the<Db> dest(user_db_component_->Create(db_name));
+  // Inspect ownership before Open() can initialize missing metadata.
+  if (dest->Exists()) {
+    if (!dest->OpenReadOnly())
+      return false;
+    const bool is_user_db = UserDbHelper(dest).IsUserDb();
+    if (!dest->Close() || !is_user_db)
+      return false;
+  }
   if (!dest->Open())
     return false;
   BOOST_SCOPE_EXIT((&dest)) {
     dest->Close();
   }
   BOOST_SCOPE_EXIT_END
+  if (!UserDbHelper(dest).IsUserDb())
+    return false;
   LOG(INFO) << "merging '" << snapshot_file << "' from "
             << UserDbHelper(temp).GetUserId() << " into userdb '" << db_name
             << "'...";
