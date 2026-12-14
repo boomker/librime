@@ -8,11 +8,13 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+
 #include <boost/algorithm/string.hpp>
-#include <rime/service.h>
+
 #include <rime/algo/dynamics.h>
 #include <rime/dict/text_db.h>
 #include <rime/dict/user_db.h>
+#include <rime/service.h>
 
 namespace rime {
 

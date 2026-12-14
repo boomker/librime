@@ -9,7 +9,10 @@
 #define RIME_ENCODER_H_
 
 #include <string_view>
+
 #include <boost/regex.hpp>
+
+#include <rime/common.h>
 #include <rime_api.h>
 
 namespace rime {

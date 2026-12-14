@@ -6,25 +6,28 @@
 //
 #include <boost/algorithm/string.hpp>
 #include <boost/range/adaptor/reversed.hpp>
+
 #include <cmath>
 #include <memory>
 #include <string_view>
+
 #include <utf8.h>
+
 #include <rime/candidate.h>
 #include <rime/common.h>
 #include <rime/composition.h>
 #include <rime/config.h>
 #include <rime/context.h>
-#include <rime/engine.h>
-#include <rime/schema.h>
-#include <rime/translation.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/user_dictionary.h>
+#include <rime/engine.h>
 #include <rime/gear/charset_filter.h>
 #include <rime/gear/poet.h>
 #include <rime/gear/table_translator.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/gear/unity_table_encoder.h>
+#include <rime/schema.h>
+#include <rime/translation.h>
 
 namespace rime {
 
