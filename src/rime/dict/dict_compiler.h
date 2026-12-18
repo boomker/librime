@@ -8,7 +8,6 @@
 #define RIME_DICT_COMPILER_H_
 
 #include <rime/common.h>
-#include <rime/dict/compact_entries.h>
 #include <rime/dict/vocabulary.h>
 #include <rime_api.h>
 
@@ -21,7 +20,6 @@ class ReverseDb;
 class DictSettings;
 class EditDistanceCorrector;
 class EntryCollector;
-class Vocabulary;
 class ResourceResolver;
 
 class DictCompiler {
@@ -51,7 +49,7 @@ class DictCompiler {
                   const Syllabary& syllabary);
   bool BuildReverseDb(DictSettings* settings,
                       const Syllabary& syllabary,
-                      CompactDictEntryList& reverse_entries,
+                      const Vocabulary& vocabulary,
                       const ReverseLookupTable& stems,
                       uint32_t dict_file_checksum);
 

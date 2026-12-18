@@ -13,7 +13,6 @@
 
 #include <rime/common.h>
 #include <rime/component.h>
-#include <rime/dict/compact_entries.h>
 #include <rime/dict/db_pool.h>
 #include <rime/dict/mapped_file.h>
 #include <rime/dict/string_table.h>
@@ -40,8 +39,6 @@ struct Metadata {
 struct Ticket;
 class DictSettings;
 
-using ReverseEntryList = CompactDictEntryList;
-
 class ReverseDb : public MappedFile {
  public:
   RIME_DLL explicit ReverseDb(const path& file_path);
@@ -49,15 +46,9 @@ class ReverseDb : public MappedFile {
   RIME_DLL bool Load();
   RIME_DLL bool Lookup(const string& text, string* result);
 
-  // Builds the reverse lookup table from a compact list of single-syllable
-  // entries. The list is consumed in place, so callers may release their
-  // vocabulary as soon as this returns.
-  RIME_DLL bool Build(DictSettings* settings,
-                      const Syllabary& syllabary,
-                      ReverseEntryList& entries,
-                      const ReverseLookupTable& stems,
-                      uint32_t dict_file_checksum);
-  // Convenience overload for callers that still hold a Vocabulary.
+  // Builds the reverse lookup table from the single-syllable entries of the
+  // vocabulary. The vocabulary is not consumed, so the caller may keep it for
+  // the table build.
   RIME_DLL bool Build(DictSettings* settings,
                       const Syllabary& syllabary,
                       const Vocabulary& vocabulary,

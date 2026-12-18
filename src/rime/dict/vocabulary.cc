@@ -6,6 +6,7 @@
 //
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <sstream>
 #include <utility>
 
@@ -56,14 +57,6 @@ string Code::ToString() const {
   return stream.str();
 }
 
-bool ShortDictEntry::operator<(const ShortDictEntry& other) const {
-  // Sort different entries sharing the same code by weight desc.
-  if (weight != other.weight)
-    return weight > other.weight;
-  // reduce carbon emission
-  return false;  // text < other.text;
-}
-
 bool DictEntry::operator<(const DictEntry& other) const {
   // Sort different entries sharing the same code by weight desc.
   if (weight != other.weight)
@@ -92,22 +85,6 @@ inline void sort_range(C& container, size_t start, size_t count) {
   std::stable_sort(i, j, dereference_less<typename C::value_type>);
 }
 
-void ShortDictEntryList::Sort() {
-  std::stable_sort(
-      begin(), end(),
-      [](const ShortDictEntry& a, const ShortDictEntry& b) { return a < b; });
-}
-
-void ShortDictEntryList::SortRange(size_t start, size_t count) {
-  if (start >= size())
-    return;
-  auto i(begin() + start);
-  auto j(start + count >= size() ? end() : i + count);
-  std::stable_sort(i, j, [](const ShortDictEntry& a, const ShortDictEntry& b) {
-    return a < b;
-  });
-}
-
 void DictEntryList::Sort() {
   sort(*this);
 }
@@ -127,33 +104,47 @@ void DictEntryFilterBinder::AddFilter(DictEntryFilter filter) {
   }
 }
 
-ShortDictEntryList* Vocabulary::LocateEntries(const Code& code) {
-  Vocabulary* v = this;
-  size_t n = code.size();
-  for (size_t i = 0; i < n; ++i) {
-    int key = -1;
-    if (i < Code::kIndexCodeMaxLength)
-      key = code[i];
-    auto& page((*v)[key]);
-    if (i == n - 1 || i == Code::kIndexCodeMaxLength) {
-      return &page.entries;
-    } else {
-      if (!page.next_level) {
-        page.next_level = New<Vocabulary>();
-      }
-      v = page.next_level.get();
-    }
+bool Vocabulary::AddEntry(std::string_view entry_text,
+                          const SyllableId* code,
+                          size_t code_length,
+                          double weight) {
+  if (!code || code_length == 0) {
+    LOG(ERROR) << "empty code in vocabulary entry.";
+    return false;
   }
-  return nullptr;
+  constexpr size_t kMaxOffset = (std::numeric_limits<uint32_t>::max)();
+  const size_t text_offset = text.size();
+  const size_t code_offset = codes.size();
+  if (entry_text.size() > kMaxOffset || code_length > kMaxOffset ||
+      text_offset > kMaxOffset || code_offset > kMaxOffset) {
+    LOG(ERROR) << "dictionary entry is too large to build.";
+    return false;
+  }
+
+  Entry entry;
+  entry.text_offset = static_cast<uint32_t>(text_offset);
+  entry.text_length = static_cast<uint32_t>(entry_text.size());
+  entry.code_offset = static_cast<uint32_t>(code_offset);
+  entry.code_length = static_cast<uint32_t>(code_length);
+  entry.weight = weight;
+  text.append(entry_text.data(), entry_text.size());
+  codes.insert(codes.end(), code, code + code_length);
+  entries.push_back(entry);
+  return true;
 }
 
-void Vocabulary::SortHomophones() {
-  for (auto& v : *this) {
-    auto& page(v.second);
-    page.entries.Sort();
-    if (page.next_level)
-      page.next_level->SortHomophones();
+bool Vocabulary::Validate() const {
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const Entry& entry = entries[i];
+    if (entry.code_length == 0 || entry.code_offset > codes.size() ||
+        entry.code_length > codes.size() - entry.code_offset ||
+        entry.text_offset > text.size() ||
+        entry.text_length > text.size() - entry.text_offset) {
+      LOG(ERROR) << "vocabulary entry " << i << " is out of bounds.";
+      return false;
+    }
   }
+  return true;
 }
 
 }  // namespace rime
