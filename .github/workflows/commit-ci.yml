@@ -4,10 +4,13 @@ on:
   push:
     branches:
       - '**'
-    tags-ignore:
-      - '**'
+    tags:
+      - '[0-9]+.*'
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   lint:
@@ -15,14 +18,9 @@ jobs:
     steps:
       - name: Checkout last commit
         uses: actions/checkout@v7
-        with:
-          submodules: true
 
-      - name: Install clang tools
+      - name: Install clang-format
         run: ./action-install-clang-tools.sh
-
-      - name: Install build dependencies
-        run: ./action-install-linux.sh
 
       - name: Format Check
         run: make clang-format-lint
@@ -46,3 +44,92 @@ jobs:
   docker:
     needs: lint
     uses: ./.github/workflows/docker-build.yml
+
+  sanitizers:
+    needs: lint
+    uses: ./.github/workflows/sanitizer-build.yml
+
+  release:
+    needs: [linux, macos, windows]
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      ((github.repository == 'rime/librime' && github.ref == 'refs/heads/master') ||
+      github.ref_type == 'tag')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout last commit
+        uses: actions/checkout@v7
+
+      - name: Extract changelog
+        if: ${{ github.ref_type == 'tag' }}
+        id: extract_changelog
+        run: |
+          python3 - "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-notes.md" <<'EOF'
+          import os, re, sys
+
+          version, out_path = sys.argv[1], sys.argv[2]
+          with open("CHANGELOG.md", encoding="utf-8") as f:
+              lines = f.readlines()
+
+          header_re = re.compile(rf"^##? \[?{re.escape(version)}\]?(?:\s|\(|$)")
+          next_section_re = re.compile(r"^(?:<a name=|##? )")
+
+          body = []
+          in_section = False
+          for line in lines:
+              if not in_section:
+                  if header_re.match(line):
+                      in_section = True
+                  continue
+              if next_section_re.match(line):
+                  break
+              body.append(line)
+
+          text = "".join(body).strip()
+          if text:
+              with open(out_path, "w", encoding="utf-8") as f:
+                  f.write(text + "\n")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  f.write(f"path={out_path}\n")
+          else:
+              print(f"::warning::No changelog entry found for {version} in CHANGELOG.md")
+          EOF
+
+      - name: Remove previous nightly release
+        if: ${{ github.ref_type != 'tag' }}
+        continue-on-error: true
+        run: |
+          gh release delete --yes --cleanup-tag latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Checkout action will delete the working folder, download the artifacts after the checkout
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifact
+          merge-multiple: true
+
+      - name: Create Nightly release
+        if: ${{ github.repository == 'rime/librime' && github.ref == 'refs/heads/master' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          name: "Nightly Build"
+          tag_name: latest
+          prerelease: true
+          files: |
+            artifact/*
+
+      - name: Create Stable release
+        if: ${{ github.ref_type == 'tag' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          name: librime ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: ${{ steps.extract_changelog.outputs.path }}
+          generate_release_notes: ${{ steps.extract_changelog.outputs.path == '' }}
+          files: |
+            artifact/*

@@ -5,6 +5,8 @@ build-static/
 build-merged/
 rime-lua/
 debug/
+asan/
+tsan/
 dist/
 data/*
 include/*
