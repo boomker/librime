@@ -51,6 +51,28 @@ class RimeSyllabifierTest : public ::testing::Test {
   the<Prism> prism_;
 };
 
+TEST(RimeSyllabifierMapTest, DuplicateSyllableKeepsFirstPropertiesAndBestType) {
+  Prism prism(path{"duplicate_spelling.prism.bin"});
+  Script script;
+  Spelling first("an");
+  first.properties.type = kFuzzySpelling;
+  first.properties.credibility = -0.5;
+  first.properties.tips = "first";
+  script["2"] = {first, Spelling("an"), Spelling("a")};
+  ASSERT_TRUE(prism.Build({"a", "an"}, &script));
+  SyllableGraph graph;
+  ASSERT_EQ(1, Syllabifier().BuildSyllableGraph("2", prism, &graph));
+  const auto& spellings = graph.edges.at(0).at(1);
+  ASSERT_EQ(2u, spellings.size());
+  const auto& merged = spellings.at(1);
+  EXPECT_EQ(kNormalSpelling, merged.type);
+  EXPECT_EQ(-0.5, merged.credibility);
+  EXPECT_EQ("first", merged.tips);
+  EXPECT_EQ(kNormalSpelling, graph.vertices.at(1));
+  ASSERT_EQ(1u, graph.indices.at(0).at(1).size());
+  EXPECT_EQ(&merged, graph.indices.at(0).at(1).front());
+}
+
 TEST_F(RimeSyllabifierTest, CaseAlpha) {
   Syllabifier s;
   SyllableGraph g;
@@ -182,6 +204,21 @@ TEST_F(RimeSyllabifierTest, TrimLeadingDelimiters) {
   ASSERT_FALSE(sp.end() == sp.find(syllable_id_["a"]));
   EXPECT_EQ(kNormalSpelling, sp[0].type);
   EXPECT_EQ(0.0, sp[0].credibility);
+}
+
+TEST_F(RimeSyllabifierTest, CompleteOnlyUnmatchedSuffix) {
+  Syllabifier s("'", true);
+  SyllableGraph g;
+  ASSERT_EQ(5, s.BuildSyllableGraph("tu'ch", *prism_, &g));
+  EXPECT_EQ(kNormalSpelling,
+            g.edges.at(0).at(3).at(syllable_id_.at("tu")).type);
+  const auto& completions = g.edges.at(3).at(5);
+  ASSERT_EQ(3u, completions.size());
+  for (const auto* syllable : {"cha", "chan", "chang"}) {
+    const auto& props = completions.at(syllable_id_.at(syllable));
+    EXPECT_EQ(kCompletion, props.type);
+    EXPECT_EQ(5u, props.end_pos);
+  }
 }
 
 TEST_F(RimeSyllabifierTest, TrimTrailingDelimiters) {

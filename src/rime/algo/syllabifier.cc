@@ -37,6 +37,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
 
   size_t farthest = 0;
   VertexQueue queue;
+  vector<Prism::Match> matches;
   queue.push(Vertex{0, kNormalSpelling});  // start
 
   while (!queue.empty()) {
@@ -44,14 +45,9 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     queue.pop();
     size_t current_pos = vertex.first;
 
-    // record a visit to the vertex
-    if (!graph->vertices.contains(current_pos)) {
-      graph->vertices.insert(vertex);  // preferred spelling type comes first
-    } else {
-      //      graph->vertices[current_pos] =
-      //          std::min(vertex.second, graph->vertices[current_pos]);
+    // The preferred spelling type comes first.
+    if (!graph->vertices.insert(vertex).second)
       continue;  // discard worse spelling types
-    }
 
     farthest = std::max(current_pos, farthest);
 
@@ -64,7 +60,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
                << ", begin_pos: " << begin_pos;
 
     // see where we can go by advancing a syllable
-    vector<Prism::Match> matches;
+    matches.clear();
     set<SyllableId> exact_match_syllables;
     std::string_view current_input(input.data() + begin_pos,
                                    input.length() - begin_pos);
@@ -139,10 +135,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
               props.is_correction = true;
               props.credibility = kCorrectionCredibility;
             }
-            auto it = spellings.find(syllable_id);
-            if (it == spellings.end()) {
-              spellings.insert({syllable_id, props});
-            } else {
+            auto [it, inserted] = spellings.try_emplace(syllable_id, props);
+            if (!inserted) {
               it->second.type = (std::min)(it->second.type, props.type);
             }
             // let end_vertex_type be the best (smaller) type of spelling
@@ -222,7 +216,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     DLOG(INFO) << "completion enabled";
     const size_t kExpandSearchLimit = 512;
     vector<Prism::Match> keys;
-    prism.ExpandSearch(input.substr(farthest), &keys, kExpandSearchLimit);
+    prism.ExpandSearch(std::string_view(input).substr(farthest), &keys,
+                       kExpandSearchLimit);
     if (!keys.empty()) {
       size_t current_pos = farthest;
       size_t end_pos = input.length();

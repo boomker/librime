@@ -76,6 +76,30 @@ class RimeCorrectorTest : public ::testing::Test {
   rime::the<rime::Corrector> corrector_;
 };
 
+TEST(RimeCorrectorEditDistanceTest, MultipleOriginsForOneDeletedPrefix) {
+  const rime::Syllabary syllables{"jan", "jin"};
+  rime::Prism prism(rime::path{"shared_prefix.prism.bin"});
+  // Delete through Corrector to avoid referencing the unexported derived
+  // vtable in the MinGW test executable.
+  std::unique_ptr<rime::EditDistanceCorrector,
+                  std::default_delete<rime::Corrector>>
+      corrector(new rime::EditDistanceCorrector(
+          rime::path{"shared_prefix.correction.bin"}));
+  ASSERT_TRUE(prism.Build(syllables));
+  ASSERT_TRUE(corrector->Build(syllables));
+  rime::corrector::Corrections results;
+  corrector->ToleranceSearch(prism, "jn'", &results, 2);
+  ASSERT_EQ(2u, results.size());
+  for (const auto& syllable : syllables) {
+    int id;
+    ASSERT_TRUE(prism.GetValue(syllable, &id));
+    const auto& correction = results.at(id);
+    EXPECT_EQ(id, correction.syllable);
+    EXPECT_EQ(2u, correction.length);
+    EXPECT_EQ(2u, correction.distance);
+  }
+}
+
 TEST_F(RimeCorrectorSearchTest, CaseNearSubstitute) {
   rime::Syllabifier s;
   s.EnableCorrection(corrector_.get());
@@ -89,6 +113,21 @@ TEST_F(RimeCorrectorSearchTest, CaseNearSubstitute) {
   rime::SpellingMap& sp(g.edges[0][5]);
   EXPECT_EQ(1, sp.size());
   ASSERT_FALSE(sp.end() == sp.find(syllable_id_["chang"]));
+}
+
+TEST_F(RimeCorrectorSearchTest, ExactThenCorrectedWithTrailingDelimiter) {
+  rime::Syllabifier s("'");
+  s.EnableCorrection(corrector_.get());
+  rime::SyllableGraph g;
+  const rime::string input("tuan'chsng'");
+  ASSERT_EQ(input.size(), s.BuildSyllableGraph(input, *prism_, &g));
+  ASSERT_EQ(2u, g.edges.size());
+  const auto& exact = g.edges.at(0).at(5);
+  ASSERT_EQ(1u, exact.size());
+  EXPECT_FALSE(exact.at(syllable_id_.at("tuan")).is_correction);
+  const auto& corrected = g.edges.at(5).at(input.size());
+  ASSERT_EQ(1u, corrected.size());
+  EXPECT_TRUE(corrected.at(syllable_id_.at("chang")).is_correction);
 }
 
 TEST_F(RimeCorrectorSearchTest, CaseFarSubstitute) {
